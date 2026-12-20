@@ -227,22 +227,86 @@
     return r;
   }
 
-  // ---------- Water, toilets, benches along the route ----------
-  const POI_ICON = { water: '🚰', toilet: '🚻', bench: '🪑' };
+  // ---------- What's on the way: cafés, food, shops, water, toilets, benches ----------
+  const POI_ICON = { cafe: '☕', food: '🍽️', shop: '🏪', water: '🚰', toilet: '🚻', bench: '🪑' };
+  const POI_ORDER = ['cafe', 'food', 'shop', 'water', 'toilet', 'bench'];
+  const PLACES = ['cafe', 'food', 'shop']; // listed by name under the route
+  const poiTypes = t('poiTypes');
+  function poiPopup(p) {
+    const type = poiTypes[p.sub] || poiTypes[p.kind] || '';
+    return `<b>${POI_ICON[p.kind]} ${esc(p.name || type)}</b>` +
+      (p.name && type ? `<br>${esc(type)}` : '') +
+      (p.along != null ? `<br>${esc(t('atKm', { d: fmt.dist(p.along, 1) }))}` : '') +
+      (p.hours ? `<br><span class="hours">🕒 ${esc(p.hours)}</span>` : '');
+  }
   async function showPois(r, li) {
     const out = li.querySelector('.pois-line');
     out.textContent = t('poisLoading');
     try {
-      r.pois = r.pois || await Providers.pois(r.path);
-      poiLayer.clearLayers();
-      r.pois.forEach(p => L.marker(p, {
-        icon: L.divIcon({ className: 'poi', html: POI_ICON[p.kind], iconSize: [22, 22], iconAnchor: [11, 11] }),
-      }).addTo(poiLayer));
-      const n = k => r.pois.filter(p => p.kind === k).length;
-      out.textContent = r.pois.length
-        ? t('pois', { w: n('water'), t: n('toilet'), b: n('bench') })
-        : t('poisNone');
-    } catch {
+      if (!r.pois) {
+        r.pois = await Providers.pois(r.path);
+        r.pois.forEach(p => { p.along = LoopRouting.distanceAlong(r.path, p); });
+        r.pois.sort((x, y) => x.along - y.along);
+      }
+      const hidden = r.poiHidden = r.poiHidden || new Set();
+      const markers = new Map();
+      const draw = () => {
+        poiLayer.clearLayers();
+        markers.clear();
+        r.pois.filter(p => !hidden.has(p.kind)).forEach(p => markers.set(p, L.marker(p, {
+          icon: L.divIcon({ className: 'poi poi-' + p.kind, html: POI_ICON[p.kind], iconSize: [24, 24], iconAnchor: [12, 12] }),
+        }).bindPopup(poiPopup(p)).addTo(poiLayer)));
+      };
+      draw();
+      if (!r.pois.length) { out.textContent = t('poisNone'); return; }
+
+      out.innerHTML = '';
+      const chips = document.createElement('div');
+      chips.className = 'poi-chips';
+      POI_ORDER.forEach(k => {
+        const n = r.pois.filter(p => p.kind === k).length;
+        if (!n) return;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip' + (hidden.has(k) ? ' off' : '');
+        b.textContent = `${POI_ICON[k]} ${n} ${t('poiKinds')[k]}`;
+        b.title = t('poiToggle');
+        b.addEventListener('click', e => {
+          e.stopPropagation();
+          hidden.has(k) ? hidden.delete(k) : hidden.add(k);
+          b.classList.toggle('off', hidden.has(k));
+          draw();
+        });
+        chips.appendChild(b);
+      });
+      out.appendChild(chips);
+
+      const places = r.pois.filter(p => PLACES.includes(p.kind) && p.name);
+      if (places.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'poi-list';
+        places.slice(0, 8).forEach(p => {
+          const row = document.createElement('li');
+          row.innerHTML = `<span>${POI_ICON[p.kind]} ${esc(p.name)}</span><span class="km">${esc(fmt.dist(p.along, 1))}</span>`;
+          row.addEventListener('click', e => {
+            e.stopPropagation();
+            if (hidden.has(p.kind)) { hidden.delete(p.kind); draw(); chips.querySelectorAll('.chip').forEach(c => c.classList.toggle('off', false)); }
+            map.setView(p, Math.max(map.getZoom(), 17));
+            const m = markers.get(p);
+            if (m) m.openPopup();
+          });
+          ul.appendChild(row);
+        });
+        if (places.length > 8) {
+          const more = document.createElement('li');
+          more.className = 'more';
+          more.textContent = t('poiMore', { n: places.length - 8 });
+          ul.appendChild(more);
+        }
+        out.appendChild(ul);
+      }
+    } catch (e) {
+      console.warn('pois failed', e);
       out.textContent = t('poisFail');
     }
   }

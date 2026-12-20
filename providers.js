@@ -151,7 +151,8 @@
       return out;
     },
 
-    // Drinking water, toilets and benches within ~30 m of the route (OpenStreetMap / Overpass).
+    // Places along the route (OpenStreetMap / Overpass): drinking water, toilets and
+    // benches within ~30 m, and cafés, food and small shops within ~40 m.
     async pois(path) {
       const pts = LoopRouting.samplePath(path, Math.min(120, Math.max(20, path.length)));
       const line = pts.map(p => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',');
@@ -160,17 +161,36 @@
         node(around:30,${line})[amenity=toilets];
         node(around:20,${line})[amenity=bench];
         node(around:20,${line})[leisure=picnic_table];
-      );out body;`;
+        nwr(around:40,${line})[amenity~"^(cafe|ice_cream|restaurant|fast_food)$"];
+        nwr(around:40,${line})[shop~"^(bakery|coffee|pastry|convenience|kiosk|supermarket)$"];
+      );out center tags;`;
       const r = await fetch('https://overpass-api.de/api/interpreter', {
         method: 'POST', body: 'data=' + encodeURIComponent(q),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });
       if (!r.ok) throw new Error('pois-failed');
       const data = await r.json();
-      return data.elements.map(e => ({
-        lat: e.lat, lng: e.lon,
-        kind: e.tags.amenity === 'drinking_water' ? 'water' : e.tags.amenity === 'toilets' ? 'toilet' : 'bench',
-      }));
+      const he = !window.I18N || I18N.lang === 'he';
+      const kindOf = g => {
+        const a = g.amenity, s = g.shop;
+        if (a === 'drinking_water') return 'water';
+        if (a === 'toilets') return 'toilet';
+        if (a === 'bench' || g.leisure === 'picnic_table') return 'bench';
+        if (a === 'cafe' || a === 'ice_cream' || /^(bakery|coffee|pastry)$/.test(s)) return 'cafe';
+        if (a === 'restaurant' || a === 'fast_food') return 'food';
+        if (s) return 'shop';
+      };
+      const seen = new Set();
+      return data.elements.map(e => {
+        const g = e.tags || {}, c = e.center || e;
+        const kind = kindOf(g);
+        if (!kind || c.lat == null) return null;
+        const name = (he ? g['name:he'] || g.name : g['name:en'] || g.name) || '';
+        // The same place can come back twice (as a point and as a building): keep one.
+        if (name) { const key = kind + '|' + name + '|' + c.lat.toFixed(3) + c.lon.toFixed(3); if (seen.has(key)) return null; seen.add(key); }
+        return { lat: c.lat, lng: c.lon, kind, name, hours: g.opening_hours || '',
+          sub: g.amenity === 'ice_cream' ? 'ice_cream' : g.shop || g.amenity || g.leisure || '' };
+      }).filter(Boolean);
     },
 
     async reverse(p) {
