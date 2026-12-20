@@ -15,6 +15,7 @@
     return fn => new Promise((res, rej) => { queue.push({ fn, res, rej }); next(); });
   }
   const limit = limiter(cfg.CONCURRENCY || 2);
+  const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
   async function osrm(start, wps) {
     const pts = [start, ...wps, start].map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
@@ -151,8 +152,20 @@
       return out;
     },
 
+    // Weather now and for the next hours, plus sunrise/sunset, at a point (Open-Meteo).
+    // Times come back in the place's own time zone, as "YYYY-MM-DDTHH:MM".
+    async weather(p) {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${p.lat.toFixed(3)}&longitude=${p.lng.toFixed(3)}` +
+        '&current=temperature_2m,apparent_temperature,weather_code&hourly=temperature_2m,precipitation_probability' +
+        '&daily=sunrise,sunset&timezone=auto&forecast_days=2';
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('weather-failed');
+      return r.json();
+    },
+
     // Places along the route (OpenStreetMap / Overpass): drinking water, toilets and
-    // benches within ~30 m, and cafés, food and small shops within ~40 m.
+    // benches within ~30 m; cafés, food, small shops, dog parks and sights within ~40 m.
+    // Also returns .streets: how many of the streets walked are stairs or lit.
     async pois(path) {
       const pts = LoopRouting.samplePath(path, Math.min(120, Math.max(20, path.length)));
       const line = pts.map(p => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',');
@@ -163,13 +176,26 @@
         node(around:20,${line})[leisure=picnic_table];
         nwr(around:40,${line})[amenity~"^(cafe|ice_cream|restaurant|fast_food)$"];
         nwr(around:40,${line})[shop~"^(bakery|coffee|pastry|convenience|kiosk|supermarket)$"];
-      );out center tags;`;
-      const r = await fetch('https://overpass-api.de/api/interpreter', {
-        method: 'POST', body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      });
-      if (!r.ok) throw new Error('pois-failed');
-      const data = await r.json();
+        nwr(around:40,${line})[leisure=dog_park];
+        nwr(around:40,${line})[tourism~"^(viewpoint|attraction|artwork|museum)$"];
+        nwr(around:40,${line})[historic][name];
+      );out center tags;
+      way(around:6,${line})[highway~"^(footway|path|steps|pedestrian|living_street|residential|unclassified|tertiary|secondary|primary|service|cycleway|track)$"];
+      out tags;`;
+      // The main Overpass server is often busy: fall back to a second public mirror.
+      let data;
+      for (const host of OVERPASS) {
+        try {
+          const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000);
+          const r = await fetch(host, {
+            method: 'POST', body: 'data=' + encodeURIComponent(q), signal: ctl.signal,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          });
+          clearTimeout(timer);
+          if (r.ok) { data = await r.json(); break; }
+        } catch (e) { /* try the next server */ }
+      }
+      if (!data) throw new Error('pois-failed');
       const he = !window.I18N || I18N.lang === 'he';
       const kindOf = g => {
         const a = g.amenity, s = g.shop;
@@ -179,9 +205,15 @@
         if (a === 'cafe' || a === 'ice_cream' || /^(bakery|coffee|pastry)$/.test(s)) return 'cafe';
         if (a === 'restaurant' || a === 'fast_food') return 'food';
         if (s) return 'shop';
+        if (g.leisure === 'dog_park') return 'dog';
+        if (g.tourism || g.historic) return 'sight';
       };
+      // Streets the route walks on: stairs (no strollers) and street lights.
+      const ways = data.elements.filter(e => e.type === 'way' && e.tags && e.tags.highway && !kindOf(e.tags));
+      const streets = { steps: ways.filter(w => w.tags.highway === 'steps').length,
+        lit: ways.filter(w => w.tags.lit === 'yes').length, dark: ways.filter(w => w.tags.lit === 'no').length, total: ways.length };
       const seen = new Set();
-      return data.elements.map(e => {
+      const list = data.elements.map(e => {
         const g = e.tags || {}, c = e.center || e;
         const kind = kindOf(g);
         if (!kind || c.lat == null) return null;
@@ -189,8 +221,10 @@
         // The same place can come back twice (as a point and as a building): keep one.
         if (name) { const key = kind + '|' + name + '|' + c.lat.toFixed(3) + c.lon.toFixed(3); if (seen.has(key)) return null; seen.add(key); }
         return { lat: c.lat, lng: c.lon, kind, name, hours: g.opening_hours || '',
-          sub: g.amenity === 'ice_cream' ? 'ice_cream' : g.shop || g.amenity || g.leisure || '' };
+          sub: g.amenity === 'ice_cream' ? 'ice_cream' : g.shop || g.amenity || g.leisure || g.tourism || (g.historic && 'historic') || '' };
       }).filter(Boolean);
+      list.streets = streets;
+      return list;
     },
 
     async reverse(p) {

@@ -12,7 +12,7 @@
 
   const map = L.map('map', { zoomControl: false }).setView([32.0853, 34.7818], 13);
   L.control.zoom({ position: 'bottomleft' }).addTo(map);
-  L.tileLayer(cfg.TILE_URL, { maxZoom: 19, attribution: cfg.TILE_ATTRIBUTION }).addTo(map);
+  L.tileLayer(cfg.TILE_URL, { maxZoom: 19, attribution: cfg.TILE_ATTRIBUTION, crossOrigin: '' }).addTo(map);
   const poiLayer = L.layerGroup().addTo(map);
 
   // OpenRouteService key: entered in the app and kept only on this device (never in the code).
@@ -73,6 +73,11 @@
     shown = [];
     $('results').innerHTML = '';
   }
+
+  // Rough estimates for an average adult: ~0.75 m a step, ~55 kcal a km plus climbing.
+  const stepsFor = m => Math.round(m / 0.75 / 100) * 100;
+  const kcalFor = (m, up) => Math.round((m / 1000 * 55 + (up || 0) * 0.5) / 10) * 10;
+  const fmtInt = n => n.toLocaleString(I18N.lang === 'he' ? 'he-IL' : 'en-US');
 
   function fmtDuration(s) {
     const m = Math.round(s / 60);
@@ -165,6 +170,7 @@
       li.innerHTML = `
         <div class="title"><span class="dot"></span>${esc(routeTitle(r, i))}</div>
         <div class="meta">${fmt.dist(r.distanceM)} · ${t('about', { t: fmtDuration(r.durationS) })}${r.ascentM != null ? ' · ' + t('climb', { h: fmt.height(r.ascentM) }) : ''}</div>
+        <div class="meta">${t('stepsKcal', { s: fmtInt(stepsFor(r.distanceM)), k: fmtInt(kcalFor(r.distanceM, r.ascentM)) })}</div>
         ${retrace}
         ${r.elev ? profileSvg(r.elev, color) : ''}
         <div class="pois-line"></div>
@@ -228,26 +234,54 @@
   }
 
   // ---------- What's on the way: cafés, food, shops, water, toilets, benches ----------
-  const POI_ICON = { cafe: '☕', food: '🍽️', shop: '🏪', water: '🚰', toilet: '🚻', bench: '🪑' };
-  const POI_ORDER = ['cafe', 'food', 'shop', 'water', 'toilet', 'bench'];
-  const PLACES = ['cafe', 'food', 'shop']; // listed by name under the route
+  const POI_ICON = { cafe: '☕', food: '🍽️', shop: '🏪', sight: '📸', dog: '🐕', water: '🚰', toilet: '🚻', bench: '🪑' };
+  const POI_ORDER = ['cafe', 'food', 'shop', 'sight', 'dog', 'water', 'toilet', 'bench'];
+  const PLACES = ['cafe', 'food', 'shop', 'sight', 'dog']; // listed by name under the route
+  const STOPS = ['cafe', 'food']; // places you can add to the route as a stop
+  async function loadPois(r) {
+    if (!r.pois) {
+      const pois = await Providers.pois(r.path);
+      pois.forEach(p => { p.along = LoopRouting.distanceAlong(r.path, p); });
+      pois.sort((x, y) => x.along - y.along);
+      r.pois = pois;
+    }
+    return r.pois;
+  }
   const poiTypes = t('poiTypes');
   function poiPopup(p) {
     const type = poiTypes[p.sub] || poiTypes[p.kind] || '';
     return `<b>${POI_ICON[p.kind]} ${esc(p.name || type)}</b>` +
       (p.name && type ? `<br>${esc(type)}` : '') +
       (p.along != null ? `<br>${esc(t('atKm', { d: fmt.dist(p.along, 1) }))}` : '') +
-      (p.hours ? `<br><span class="hours">🕒 ${esc(p.hours)}</span>` : '');
+      (p.hours ? `<br><span class="hours">🕒 ${esc(p.hours)}</span>` : '') +
+      (STOPS.includes(p.kind) ? `<br><button type="button" class="stop-here">${t('stopHere')}</button>` : '');
+  }
+
+  // Walk through a café: the place becomes one more waypoint, in walking order.
+  async function addStop(r, p) {
+    const i = shown.indexOf(r);
+    if (i < 0) return;
+    const start = r.start || startPoint;
+    const at = LoopRouting.distanceAlong(r.path, p);
+    const wps = r.waypoints.filter(w => Math.hypot(w.lat - p.lat, w.lng - p.lng) > 1e-4);
+    const pos = wps.findIndex(w => LoopRouting.distanceAlong(r.path, w) > at);
+    wps.splice(pos < 0 ? wps.length : pos, 0, { lat: p.lat, lng: p.lng });
+    if (wps.length > 8) return setStatus(t('tooManyStops'), true);
+    setStatus(t('addingStop', { name: p.name || t('poiTypes')[p.kind] }));
+    try {
+      const nr = await loadRoute(start, wps, t('stopTitle', { name: p.name || t('poiTypes')[p.kind] }));
+      const list = shown.slice();
+      list[i] = nr;
+      showRoutes(list);
+      select(i);
+      setStatus(t('stopAdded', { name: p.name || t('poiTypes')[p.kind], d: fmt.dist(nr.distanceM) }));
+    } catch (e) { setStatus(t('loadFail', { e: e.message }), true); }
   }
   async function showPois(r, li) {
     const out = li.querySelector('.pois-line');
     out.textContent = t('poisLoading');
     try {
-      if (!r.pois) {
-        r.pois = await Providers.pois(r.path);
-        r.pois.forEach(p => { p.along = LoopRouting.distanceAlong(r.path, p); });
-        r.pois.sort((x, y) => x.along - y.along);
-      }
+      await loadPois(r);
       const hidden = r.poiHidden = r.poiHidden || new Set();
       const markers = new Map();
       const draw = () => {
@@ -255,7 +289,10 @@
         markers.clear();
         r.pois.filter(p => !hidden.has(p.kind)).forEach(p => markers.set(p, L.marker(p, {
           icon: L.divIcon({ className: 'poi poi-' + p.kind, html: POI_ICON[p.kind], iconSize: [24, 24], iconAnchor: [12, 12] }),
-        }).bindPopup(poiPopup(p)).addTo(poiLayer)));
+        }).bindPopup(poiPopup(p)).on('popupopen', e => {
+          const b = e.popup.getElement().querySelector('.stop-here');
+          if (b) b.addEventListener('click', () => { map.closePopup(); addStop(r, p); });
+        }).addTo(poiLayer)));
       };
       draw();
       if (!r.pois.length) { out.textContent = t('poisNone'); return; }
@@ -280,6 +317,17 @@
         chips.appendChild(b);
       });
       out.appendChild(chips);
+
+      // Evening and stroller info from the streets themselves.
+      const st = r.pois.streets;
+      if (st && st.total >= 3) {
+        const info = document.createElement('div');
+        info.className = 'street-info';
+        // Street lights are only partly mapped, so say what is marked rather than a percentage.
+        info.textContent = [st.steps ? t('hasSteps', { n: st.steps }) : t('noSteps'),
+          st.dark ? t('litDark', { n: st.dark }) : st.lit ? t('litYes', { n: st.lit }) : ''].filter(Boolean).join(' · ');
+        out.appendChild(info);
+      }
 
       const places = r.pois.filter(p => PLACES.includes(p.kind) && p.name);
       if (places.length) {
@@ -422,6 +470,12 @@
   const TURN_ARROW = { 'left': '⬅', 'right': '➡', 'slight left': '↖', 'slight right': '↗', 'sharp left': '↙', 'sharp right': '↘', 'uturn': '↩', 'roundabout': '⟳' };
   const turnText = x => (TURN_TEXT[x.turn] || t('continue')) + (x.name && x.turn !== 'roundabout' ? t('onto', { name: x.name }) : '');
 
+  const ALERT_KINDS = ['cafe', 'sight', 'water', 'toilet'];
+  const poiSpoken = p => {
+    const type = t('poiTypes')[p.sub] || t('poiTypes')[p.kind] || '';
+    return !p.name ? type : p.name.includes(type) ? p.name : type + ' ' + p.name;
+  };
+
   const Voice = {
     on: (() => { try { return localStorage.getItem('walkLoops.voice') !== 'off'; } catch { return true; } })(),
     say(text) {
@@ -447,19 +501,78 @@
   // ---------- Walk history (kept on this device) ----------
   function loadHist() { try { return JSON.parse(localStorage.getItem(HIST_KEY)) || []; } catch { return []; } }
   function addHistory(h) {
+    const before = earnedBadges(loadHist()).map(b => b.id);
+    const goalBefore = weekM(loadHist()) >= goalM();
     const list = loadHist();
     list.unshift(h);
     try { localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, 500))); } catch {}
     renderHist();
+    const fresh = earnedBadges(list).filter(b => !before.includes(b.id));
+    if (fresh.length) { Voice.say(t('sayBadge', { b: t('badges')[fresh[0].id] })); setStatus(t('newBadge', { b: fresh.map(b => b.icon + ' ' + t('badges')[b.id]).join(', ') })); }
+    else if (!goalBefore && weekM(list) >= goalM()) { Voice.say(t('sayGoal')); setStatus(t('goalDone')); }
   }
+
+  // ---------- Weekly goal, streak and badges ----------
+  const GOAL_KEY = 'walkLoops.goalKm';
+  const goalKm = () => { try { return +localStorage.getItem(GOAL_KEY) || 10; } catch { return 10; } };
+  const goalM = () => goalKm() * (I18N.units === 'imperial' ? 1609.344 : 1000);
+  const weekStartMs = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - d.getDay()); return d.getTime(); }; // Sunday
+  const weekM = list => list.filter(h => h.date >= weekStartMs()).reduce((s, h) => s + h.walkedM, 0);
+  const dayKey = ms => { const d = new Date(ms); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+  function streakDays(list) {
+    const days = new Set(list.map(h => dayKey(h.date)));
+    const d = new Date();
+    if (!days.has(dayKey(d))) d.setDate(d.getDate() - 1); // today not walked yet: count up to yesterday
+    let n = 0;
+    while (days.has(dayKey(d))) { n++; d.setDate(d.getDate() - 1); }
+    return n;
+  }
+  function bestStreak(list) {
+    const days = [...new Set(list.map(h => dayKey(h.date)))].sort();
+    let best = 0, run = 0, prev = null;
+    days.forEach(k => {
+      const d = new Date(Math.floor(k / 10000), Math.floor(k / 100) % 100 - 1, k % 100);
+      run = prev && (d - prev) / 864e5 < 1.5 ? run + 1 : 1;
+      best = Math.max(best, run); prev = d;
+    });
+    return best;
+  }
+  const BADGES = [
+    { id: 'first', icon: '👟', ok: l => l.length >= 1 },
+    { id: 'loop', icon: '🔁', ok: l => l.some(h => h.finished) },
+    { id: 'k10', icon: '🥉', ok: l => l.reduce((s, h) => s + h.walkedM, 0) >= 10000 },
+    { id: 'k50', icon: '🥈', ok: l => l.reduce((s, h) => s + h.walkedM, 0) >= 50000 },
+    { id: 'k100', icon: '🥇', ok: l => l.reduce((s, h) => s + h.walkedM, 0) >= 100000 },
+    { id: 'long', icon: '🏔️', ok: l => l.some(h => h.walkedM >= 10000) },
+    { id: 'streak3', icon: '🔥', ok: l => bestStreak(l) >= 3 },
+    { id: 'streak7', icon: '⚡', ok: l => bestStreak(l) >= 7 },
+    { id: 'early', icon: '🌅', ok: l => l.some(h => new Date(h.date - h.seconds * 1000).getHours() < 7) },
+  ];
+  const earnedBadges = list => BADGES.filter(b => b.ok(list));
+  function renderGoal(list) {
+    const done = weekM(list), goal = goalM();
+    const pct = Math.min(100, Math.round(done / goal * 100));
+    const streak = streakDays(list);
+    const opts = [5, 10, 15, 20, 30, 40, 60].map(k => `<option value="${k}"${k === goalKm() ? ' selected' : ''}>${k} ${t(I18N.units === 'imperial' ? 'mi' : 'km')}</option>`).join('');
+    $('goal').innerHTML = `
+      <div class="goal-row"><span>${t('goalLabel')}</span><select id="goalSel" aria-label="${esc(t('goalLabel'))}">${opts}</select></div>
+      <div class="goal-bar"><div style="width:${pct}%"></div></div>
+      <div class="goal-text">${esc(t('goalProgress', { d: fmt.dist(done, 1), p: pct }))}${streak ? ' · ' + esc(t('streak', { n: streak })) : ''}</div>`;
+    $('goalSel').addEventListener('change', e => { try { localStorage.setItem(GOAL_KEY, e.target.value); } catch {} renderHist(); });
+    const got = earnedBadges(list).map(b => b.id);
+    $('badges').innerHTML = BADGES.map(b => `<span class="badge${got.includes(b.id) ? '' : ' locked'}" title="${esc(t('badgeHow')[b.id])}">${b.icon} ${esc(t('badges')[b.id])}</span>`).join('');
+  }
+
   function renderHist() {
     const list = loadHist();
-    $('histBox').hidden = !list.length;
+    renderGoal(list);
+    $('histBox').hidden = false;
+    $('histSummary').hidden = $('histList').hidden = !list.length;
     if (!list.length) return;
-    const weekStart = new Date(); weekStart.setHours(0, 0, 0, 0); weekStart.setDate(weekStart.getDate() - weekStart.getDay()); // Sunday
-    const week = list.filter(h => h.date >= weekStart.getTime());
+    const week = list.filter(h => h.date >= weekStartMs());
     const km = a => fmt.dist(a.reduce((s, h) => s + h.walkedM, 0), 1);
-    $('histSummary').textContent = t('weekSummary', { w: km(week), n: week.length, all: km(list) });
+    $('histSummary').textContent = t('weekSummary', { w: km(week), n: week.length, all: km(list) }) +
+      ' · ' + t('stepsKcal', { s: fmtInt(stepsFor(week.reduce((s, h) => s + h.walkedM, 0))), k: fmtInt(kcalFor(week.reduce((s, h) => s + h.walkedM, 0))) });
     const fmtDate = t => new Date(t).toLocaleDateString(I18N.lang === 'he' ? 'he-IL' : undefined, { weekday: 'short', day: 'numeric', month: 'numeric' });
     $('histList').innerHTML = list.slice(0, 15).map(h => `
       <li><span>${fmtDate(h.date)}</span><span>${fmt.dist(h.walkedM)}</span>
@@ -506,6 +619,13 @@
         return { ...t, idx: best, said: false };
       }).filter(t => t.idx > 2 && t.idx < this.samples.length - 3);
       Voice.say(t('sayStart', { d: fmt.spokenDist(r.distanceM) }) + (this.turns[0] ? t('sayFirst', { turn: turnText(this.turns[0]) }) : ''));
+      // Spoken heads-up before cafés, water, toilets and sights on the way.
+      this.alerts = [];
+      loadPois(r).then(pois => {
+        if (this.route !== r) return;
+        this.alerts = pois.filter(p => ALERT_KINDS.includes(p.kind) && (p.name || !PLACES.includes(p.kind)))
+          .map(p => ({ p, idx: Math.round(p.along / this.step), said: false }));
+      }).catch(() => {});
       this.watch = navigator.geolocation.watchPosition(p => this.update(p), err =>
         $('trackText').textContent = geoErrorText(err), { enableHighAccuracy: true, maximumAge: 2000 });
       if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => this.lock = l).catch(() => {});
@@ -541,6 +661,14 @@
           Voice.say(t('sayIn', { d: fmt.spokenShort(dist), turn: turnText(next) }));
           Voice.buzz(/left/.test(next.turn) ? [150, 100, 150] : [400]);
         }
+      }
+      // A place coming up within ~50 m (but never on top of a turn instruction).
+      const turnSoon = next && (next.idx - this.idx) * this.step <= 70;
+      const ahead = (this.alerts || []).find(a => !a.said && a.idx >= this.idx && (a.idx - this.idx) * this.step <= 50);
+      if (ahead && off < 60 && !turnSoon) {
+        ahead.said = true;
+        const d = Math.max(10, (ahead.idx - this.idx) * this.step);
+        Voice.say(t('sayPoi', { d: fmt.spokenShort(d), what: poiSpoken(ahead.p) }));
       }
       if (off >= 60) {
         msg = t('offRoute', { d: fmt.short(off) }) + msg;
@@ -581,6 +709,40 @@
   });
   $('trackStop').addEventListener('click', () => Tracker.stop());
 
+  // ---------- Weather and daylight: when is it nice to go? ----------
+  const WX_ICON = c => c === 0 ? '☀️' : c <= 2 ? '🌤️' : c === 3 ? '☁️' : c <= 48 ? '🌫️' : c <= 67 ? '🌧️' : c <= 77 ? '❄️' : c <= 82 ? '🌦️' : '⛈️';
+  const hhmm = s => s.slice(11, 16);
+  async function showWeather(p, walkS) {
+    const el = $('wx');
+    try {
+      const w = await Providers.weather(p);
+      const now = w.current.time; // local time at the start point
+      const temp = Math.round(w.current.temperature_2m), feels = Math.round(w.current.apparent_temperature);
+      const today = x => x.slice(0, 10) === now.slice(0, 10);
+      const sunrise = w.daily.sunrise.find(today) || w.daily.sunrise[0];
+      const sunset = w.daily.sunset.find(today) || w.daily.sunset[0];
+      const H = w.hourly, at = H.time.findIndex(x => x.slice(0, 13) >= now.slice(0, 13));
+      const next = k => H.time.slice(at, at + k).map((x, i) => ({ x, temp: H.temperature_2m[at + i], rain: H.precipitation_probability[at + i] }));
+      const addMin = (s, m) => { const d = new Date(s + ':00Z'); d.setUTCMinutes(d.getUTCMinutes() + m); return d.toISOString().slice(0, 16); };
+      const endsAt = addMin(now, Math.round(walkS / 60));
+      let advice;
+      const rain = Math.max(0, ...next(3).map(h => h.rain || 0));
+      if (rain >= 50) {
+        const dry = next(12).find(h => h.rain < 30 && h.x > now);
+        advice = dry ? t('wxRainUntil', { p: rain, at: hhmm(dry.x) }) : t('wxRain', { p: rain });
+      } else if (feels >= 30) {
+        const cool = next(14).find(h => h.temp <= 26 && h.x > now);
+        advice = cool ? t('wxHotUntil', { at: hhmm(cool.x) }) : t('wxHot');
+      } else if (now >= sunset || now < sunrise) {
+        advice = t('wxDark');
+      } else if (endsAt > sunset) {
+        advice = t('wxDusk', { at: hhmm(sunset) });
+      } else advice = t('wxGood', { at: hhmm(sunset) });
+      el.textContent = `${WX_ICON(w.current.weather_code)} ${temp}°${feels !== temp ? ' ' + t('wxFeels', { f: feels }) : ''} · 🌅 ${hhmm(sunset)} · ${advice}`;
+      el.hidden = false;
+    } catch (e) { el.hidden = true; }
+  }
+
   // ---------- Form ----------
   // Amount box: km, miles or minutes. Converts the number when switching, and remembers km vs miles.
   const KM_PER = { km: 1, mi: 1.609344 };
@@ -612,6 +774,7 @@
     if (!(km >= 0.5)) return setStatus(t('minDist'), true);
     const btn = $('go');
     btn.disabled = true;
+    $('wx').hidden = true;
     Tracker.stop();
     clearRoutes();
     try {
@@ -646,6 +809,7 @@
       showRoutes(routes);
       const order = terrain === 'flat' ? t('flatFirst') : terrain === 'hilly' ? t('hillyFirst') : '';
       setStatus(t('found', { n: routes.length, o: elevOk ? order : '' }) + (elevOk ? '' : t('noElev')));
+      if (routes[0]) showWeather(startPoint, routes[0].durationS);
     } catch (err) {
       console.error(err);
       const msg = String(err && err.message || err);

@@ -81,3 +81,15 @@ button.lang-btn { width: auto; margin: 0; padding: 6px 10px; font-size: .85rem; 
 #results .poi-list li.more { color: #6a7a70; cursor: default; }
 .poi-cafe, .poi-food, .poi-shop { background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.35); filter: none; font-size: 15px; line-height: 24px; }
 .leaflet-popup-content .hours { color: #555; font-size: .8rem; }
+#results .street-info { font-size: .8rem; color: #44544a; margin-top: 6px; }
+.leaflet-popup-content .stop-here { width: auto; margin-top: 8px; padding: 6px 10px; font-size: .85rem; }
+.wx { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: #eef5fb; color: #1d3550; font-size: .88rem; }
+.goal { margin: 8px 0; }
+.goal-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.goal-row select { width: auto; margin: 0; }
+.goal-bar { height: 10px; border-radius: 999px; background: #e3ebe6; overflow: hidden; margin-top: 6px; }
+.goal-bar > div { height: 100%; background: #1f8a4c; border-radius: 999px; transition: width .4s; }
+.goal-text { font-size: .85rem; color: #44544a; margin-top: 4px; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.badge { font-size: .78rem; padding: 3px 8px; border-radius: 999px; background: #fff4d6; color: #5a4300; }
+.badge.locked { background: #eef0ef; color: #9aa39e; filter: grayscale(1); }
