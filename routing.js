@@ -192,6 +192,17 @@
     return out;
   }
 
+  // Distance (m) from the start, along the path, to the path point nearest p.
+  function distanceAlong(path, p) {
+    let best = Infinity, at = 0, run = 0;
+    for (let i = 0; i < path.length; i++) {
+      if (i) run += haversine(path[i - 1], path[i]);
+      const d = haversine(path[i], p);
+      if (d < best) { best = d; at = run; }
+    }
+    return at;
+  }
+
   // Total climb in meters, after light smoothing so DEM noise isn't counted as hills.
   function ascent(elev) {
     const s = elev.map((_, i) => {
@@ -203,5 +214,5 @@
     return up;
   }
 
-  global.LoopRouting = { offset, circleWaypoints, findLoop, findLoops, decodePolyline, samplePath, ascent, overlapRatio, score, trimSpurs };
+  global.LoopRouting = { offset, circleWaypoints, findLoop, findLoops, decodePolyline, samplePath, distanceAlong, ascent, overlapRatio, score, trimSpurs };
 })(typeof window !== 'undefined' ? window : globalThis);
