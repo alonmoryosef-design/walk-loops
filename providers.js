@@ -227,6 +227,37 @@
       return list;
     },
 
+    // A public meeting place near a point: a named park, square, café or fountain,
+    // closest first. Null when nothing is mapped within ~500 m.
+    async publicPlace(p) {
+      const q = `[out:json][timeout:15];(
+        nwr(around:500,${p.lat},${p.lng})[leisure~"^(park|garden)$"][name];
+        nwr(around:500,${p.lat},${p.lng})[place=square][name];
+        nwr(around:500,${p.lat},${p.lng})[amenity~"^(cafe|fountain)$"][name];
+      );out center tags 60;`;
+      for (const host of OVERPASS) {
+        try {
+          const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12000);
+          const r = await fetch(host, { method: 'POST', body: 'data=' + encodeURIComponent(q), signal: ctl.signal,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+          clearTimeout(timer);
+          if (!r.ok) continue;
+          const he = !window.I18N || I18N.lang === 'he';
+          const kx = Math.cos(p.lat * Math.PI / 180);
+          const list = (await r.json()).elements.map(e => {
+            const c = e.center || e, g = e.tags || {};
+            if (c.lat == null) return null;
+            const name = (he ? g['name:he'] || g.name : g['name:en'] || g.name) || '';
+            // Parks and squares are better meeting places than a café of the same distance.
+            const bonus = g.leisure || g.place ? 0.7 : 1;
+            return { lat: c.lat, lng: c.lon, name, d: Math.hypot(c.lat - p.lat, (c.lon - p.lng) * kx) * bonus };
+          }).filter(x => x && x.name).sort((a, b) => a.d - b.d);
+          return list[0] ? { lat: list[0].lat, lng: list[0].lng, name: list[0].name } : null;
+        } catch (e) { /* next server */ }
+      }
+      return null;
+    },
+
     async reverse(p) {
       try {
         const r = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&accept-language=${!window.I18N || I18N.lang === 'he' ? 'he' : 'en'}&lat=${p.lat}&lon=${p.lng}`)).json();

@@ -834,6 +834,19 @@
     }, err => setStatus(geoErrorText(err), true), { enableHighAccuracy: true, timeout: 15000 });
   });
 
+  // Used by together.js (walk together): show the shared loop from the meeting place.
+  window.WalkApp = {
+    map, setStatus,
+    async showShared(meet, wps, title) {
+      Tracker.stop();
+      setStart(meet);
+      setStartText(meet.name || f5(meet));
+      const r = await loadRoute(meet, wps, title);
+      showRoutes([r]);
+      return r;
+    },
+  };
+
   // ---------- Startup ----------
   renderFavs();
   renderHist();

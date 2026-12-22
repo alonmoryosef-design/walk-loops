@@ -1,3 +1,5 @@
+import { together, HttpError } from './together.js';
+
 // Cloudflare Worker: a small server between the app and OpenRouteService.
 // - The ORS key stays here (secret ORS_KEY), never in the browser.
 // - Repeated requests are answered from Cloudflare's cache.
@@ -8,6 +10,8 @@
 //   POST /route    body {coordinates:[[lng,lat],...], green:bool}  -> ORS GeoJSON
 //   GET  /geocode?q=...                                            -> [{lat,lng,label}]
 //   GET  /reverse?lat=..&lng=..                                    -> {label}
+//   /together/...  walk together with someone nearby (see together.js; needs a D1
+//                  database bound as DB, created from schema.sql)
 
 const ALLOWED_ORIGINS = [
   'https://alonmoryosef-design.github.io',
@@ -22,7 +26,7 @@ function cors(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Walker',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -138,6 +142,15 @@ export default {
     const url = new URL(request.url);
     if (!ALLOWED_ORIGINS.includes(origin)) return new Response('Forbidden', { status: 403 });
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
+    if (url.pathname.startsWith('/together/')) {
+      try {
+        return json(await together(request, env, url), 200, origin, { 'Cache-Control': 'no-store' });
+      } catch (e) {
+        if (e instanceof HttpError) return json({ error: e.code }, e.status, origin);
+        console.error(e);
+        return json({ error: 'server-error' }, 500, origin);
+      }
+    }
     if (!env.ORS_KEY) return json({ error: 'ORS_KEY secret is not set on the worker' }, 500, origin);
     try {
       if (url.pathname === '/route' && request.method === 'POST') return await route(request, env, ctx, origin);
